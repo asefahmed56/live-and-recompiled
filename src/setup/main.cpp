@@ -55,6 +55,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>  // _NSGetExecutablePath (ExePath)
+#endif
 extern char** environ;
 #endif
 
@@ -128,6 +131,10 @@ fs::path ExePath() {
     std::wstring p(32768, L'\0');
     p.resize(GetModuleFileNameW(nullptr, p.data(), DWORD(p.size())));
     return fs::path(p);
+#elif defined(__APPLE__)
+    char p[PATH_MAX] = {};
+    uint32_t size = sizeof(p);  // no /proc on macOS: dyld's path, its links resolved as /proc's are
+    return _NSGetExecutablePath(p, &size) == 0 ? fs::canonical(p) : fs::current_path();
 #else
     return fs::read_symlink("/proc/self/exe");
 #endif
