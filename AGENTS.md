@@ -8,6 +8,7 @@ These rules apply to all work in this repository, by people and by agents.
 2. Do not commit frame captures. The `tex_*.bmp` and `.hlsl` files in the `cap` folder are parts of the game.
 3. Build the changed targets before each commit. Do not commit code that does not compile.
 4. On macOS, build with `cmake --build out/build/macos --target xbe_recomp xbe_symbols setup Game_host`.
+5. The CI builds the game with the pinned Zig on Linux and Windows, and with Apple clang on macOS.
 
 ## Upstream repositories
 
@@ -15,6 +16,67 @@ These rules apply to all work in this repository, by people and by agents.
 2. Do not push, open pull requests, comment or make other changes in an upstream repository, for example `Mabec-games`.
 3. You can read an upstream repository and fetch from it.
 4. Keep pushes to the upstream remote disabled in local clones.
+
+## Code
+
+### Skills
+
+Claude Code agents: load these skills before you write or change code.
+
+1. Load `fullstack-dev-skills:cpp-pro` for all C++ code.
+2. Load `agent-skills:incremental-implementation` for a change to more than one file.
+3. Load `agent-skills:test-driven-development` for new logic. Write a small test or an assert-based check for it.
+4. Load `agent-skills:debugging-and-error-recovery` when a build or a test fails.
+5. Load `agent-skills:performance-optimization` for a change that you make for speed. Measure before and after the change.
+6. Load `agent-skills:source-driven-development` before you use a platform API, for example Vulkan, Metal, macOS or Win32. Read the official documentation first.
+7. Load `agent-skills:code-simplification` and `agent-skills:code-review-and-quality` before each commit.
+8. Load `agent-skills:git-workflow-and-versioning` for commits and branches.
+
+If a skill does not agree with this file, obey this file.
+
+### General
+
+1. Use the style of the code near your change.
+2. Write C++20. The build sets C++20 for all targets.
+3. Use a feature only when each toolchain in CI compiles it. The `AGENTS.md` file of each repository gives the toolchains.
+4. Use a C++23 feature only after the build changes to C++23.
+
+### C++20 features to use
+
+- Use `std::bit_cast` to read the bits of a value as a different type. Do not use `memcpy` or a union for this in new code.
+- Use the `<bit>` functions, for example `std::popcount`, `std::countl_zero` and `std::rotl`, instead of compiler builtins.
+- Use `[[likely]]` and `[[unlikely]]` only when a measurement shows how often the branch runs.
+- Use `std::span` for a pointer and a length.
+- Use designated initializers for Vulkan structures and other C structures.
+- Use `constinit` for global data that must initialize at compile time. Use `consteval` for tables that the compiler must calculate.
+- Use concepts to limit template parameters. Do not use `std::enable_if` in new code.
+- Use `std::atomic` `wait` and `notify_one` to stop a thread until a value changes. Do not use a sleep loop.
+- Use `std::cmp_less` and the other safe comparisons to compare signed and unsigned integers.
+- Use `contains` on maps and sets. Use `starts_with` and `ends_with` on strings.
+- Use a default three-way comparison (`<=>`) for a type that needs all of the comparison operators.
+
+### C++20 features with limits
+
+- Do not use coroutines on a hot path. A coroutine frame can go on the heap.
+- Do not use `std::jthread` for guest threads. Guest threads need a 64 MB stack, and `std::jthread` cannot set the stack size.
+- Do not use `std::format` in log calls. The log uses printf-style format strings.
+- Do not change the compile options of the recompiled code.
+
+### C++23 features for later
+
+Use these features only after the build changes to C++23:
+
+- `std::expected` for a result that can be an error.
+- `std::unreachable` for a code path that cannot occur.
+- `std::to_underlying` to get the value of an enumeration.
+- `if consteval` and deducing `this`.
+
+Do not use `std::stacktrace`. The C++ library of Apple clang and Zig does not have it.
+
+### Where this code base does not follow cpp-pro
+
+- A pointer that goes through a C API, for example a thread start, can use `new`. The receiver must give the pointer to a `std::unique_ptr` immediately.
+- Use `-Wpedantic`, AddressSanitizer and UndefinedBehaviorSanitizer on the runtime and on the tools. Do not use them on the recompiled code. That code reads unaligned and aliased memory on purpose.
 
 ## Commit messages
 
