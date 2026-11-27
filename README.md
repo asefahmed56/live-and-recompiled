@@ -1,5 +1,12 @@
 # Live & Recompiled
 
+> [!NOTE]
+> **Modified version.** This is a fork of [Mabec-games/live-and-recompiled](https://github.com/Mabec-games/live-and-recompiled)
+> (itself a fork of [giacomozama/live-and-recompiled](https://github.com/giacomozama/live-and-recompiled)), changed
+> from 27 November 2026 to run natively on Apple Silicon Macs. Its `macos-arm64` branch starts from Mabec-games'
+> `macos` branch with `launcher` merged in. It is licensed, like the original, under the GNU GPL v3 (see
+> [LICENSE](LICENSE)); every change is in this repository's git history.
+
 An unofficial native PC port of the original Xbox *Conker: Live & Reloaded*, built on a heavily modified version of
 [Xbox XBE Recomp](https://github.com/TGP482/XboxXBERecomp). Currently supports Linux and Windows.
 
