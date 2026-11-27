@@ -558,6 +558,7 @@ private:
             set(GetCurrentThread(), L"render");
 #elif defined(__APPLE__)
         pthread_setname_np("render");  // macOS names the calling thread only
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);  // on the performance cores, as the game's threads
 #else
         pthread_setname_np(pthread_self(), "render");
 #endif
