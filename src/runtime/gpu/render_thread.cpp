@@ -107,7 +107,7 @@ constexpr size_t kVscBytes = sizeof(State{}.vsc.v), kVscBlockBytes = decltype(St
 // slower ticks
 inline uint64_t Ticks() {
 #if defined(__x86_64__) || defined(_M_X64)
-    return Ticks();
+    return __rdtsc();
 #elif defined(__aarch64__)
     uint64_t t;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
