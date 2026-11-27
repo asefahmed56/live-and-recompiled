@@ -9,6 +9,13 @@ These rules apply to all work in this repository, by people and by agents.
 3. Build the changed targets before each commit. Do not commit code that does not compile.
 4. On macOS, build with `cmake --build out/build/macos --target xbe_recomp xbe_symbols setup Game_host`.
 
+## Upstream repositories
+
+1. Do all work in the forks under `asefahmed56`.
+2. Do not push, open pull requests, comment or make other changes in an upstream repository, for example `Mabec-games`.
+3. You can read an upstream repository and fetch from it.
+4. Keep pushes to the upstream remote disabled in local clones.
+
 ## Commit messages
 
 Use [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/).
