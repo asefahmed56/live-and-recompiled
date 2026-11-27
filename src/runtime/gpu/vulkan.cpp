@@ -776,8 +776,13 @@ VKAPI_ATTR VkBool32 VKAPI_CALL DebugMessage(VkDebugUtilsMessageSeverityFlagBitsE
 // the window's client area
 VkExtent2D WindowExtent() {
 #ifdef _WIN32
+    // in real pixels whatever this thread's DPI awareness: Windows answers in the caller's, and an unaware render
+    // thread got a 4K window at 200% as 1920x1080, which the swap chain then took (issue #10)
+    DPI_AWARENESS_CONTEXT was = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     RECT rc;
-    if (!GetClientRect(static_cast<HWND>(app::Window()), &rc)) return {0, 0};
+    const BOOL ok = GetClientRect(static_cast<HWND>(app::Window()), &rc);
+    if (was) SetThreadDpiAwarenessContext(was);
+    if (!ok) return {0, 0};
     return {uint32_t(std::max<LONG>(rc.right - rc.left, 0)), uint32_t(std::max<LONG>(rc.bottom - rc.top, 0))};
 #else
     VkExtent2D e{};
@@ -1866,6 +1871,14 @@ bool VulkanBackend::CreateSwapChain() {
               ci.imageExtent.width, ci.imageExtent.height, caps.currentExtent.width, caps.currentExtent.height,
               WindowExtent().width, WindowExtent().height, int(fmt.format), int(fmt.colorSpace), count, int(mode),
               unsigned(ci.compositeAlpha));
+    if (ci.imageExtent.width != bb_w_ || ci.imageExtent.height != bb_h_) {
+        // what is drawn and shown, once a size: a picture smaller than the setting asks is the window's (issue #10)
+        const app::Mode out = app::Output();
+        const VkExtent2D win = WindowExtent();
+        LOGR("display: swap chain %ux%u (window %ux%u, resolution %ux%u, %u%% render, the game's %ux%u drawn at %.2fx)",
+             ci.imageExtent.width, ci.imageExtent.height, win.width, win.height, out.width, out.height,
+             app::Get().render_percent, guest_w_, guest_h_, app::RenderScale(guest_h_));
+    }
     bb_w_ = ci.imageExtent.width;
     bb_h_ = ci.imageExtent.height;
     vkGetSwapchainImagesKHR(dev_, swap_, &n, nullptr);
@@ -3665,7 +3678,7 @@ void VulkanBackend::CaptureShaders(const State& s, const Assembled& a, const Dra
 // for a draw in this one's state and stages, the same again but for clamp, the anisotropy or a sampler cache since
 void VulkanBackend::SetTextureViewsAndSamplers(const State& s, const Assembled& a, const DrawTextures& stages,
                                                Bindings& b, const ViewsAndSamplers* same_state) {
-    bool clamp = UnitTexcoords(a);
+    bool clamp = UnitTexcoords(s, a);
     uint32_t aniso = app::Get().aniso;
     const ViewsAndSamplers* f = same_state;
     if (!f || !f->ok || f->clamp != clamp || f->aniso != aniso || f->samplers_made != samplers_made_) {
@@ -4394,7 +4407,10 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (zps && zps->depth_alpha > 0 && k.blend && k.zen && k.zwrite &&
         (zps->top < 0 || s.vsc[size_t(zps->top)][0] > 0))
         zalpha = zps->depth_alpha;
-    else if (k.blend && k.zen && !k.zwrite && (surface = SurfaceDepth(s, start, count, indices)))
+    // never a screen space draw: the pause screen's sprites (x, y in pixels, z in depth units, so flat to the test)
+    // took a depth pass and hid the counts drawn after them (issue #23)
+    else if (k.blend && k.zen && !k.zwrite && !ScreenSpaceDraw(s, a) &&
+             (surface = SurfaceDepth(s, start, count, indices)))
         zalpha = g_surface_depth.alpha;
     if (zalpha > 0) {
         PixelKey zpk = pk;
@@ -4453,7 +4469,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         // the border colour as the title set it (ARGB), with the D3DTADDRESS codes it came with
         for (int i = 0; i < 4; i++) {
             if (!stages.res[i] && i >= 2) continue;
-            SamplerDesc sd = StageSampler(s, i, stages, UnitTexcoords(a), app::Get().aniso);
+            SamplerDesc sd = StageSampler(s, i, stages, UnitTexcoords(s, a), app::Get().aniso);
             const auto& t = s.tss[size_t(i)];
             fprintf(cap_,
                     "\n     s%d filter %u %u %u addr %u %u lod %g..%g bias %g aniso %u mips %u | d3d addr %u %u border %08X",
@@ -5131,6 +5147,22 @@ void VulkanBackend::Present(const Surface& front) {
     held_since_ = {};
     FlushRun();
     PerfScope perf_present{g_perf.present};
+    {
+        // XBE_CAPTURE_AFTER=<seconds>: one capture that many seconds after the first frame, as F3 would, for when a
+        // key can't be pressed
+        static const double after = [] {
+            const char* e = std::getenv("XBE_CAPTURE_AFTER");
+            return e ? std::atof(e) : 0.0;
+        }();
+        static const auto first = std::chrono::steady_clock::now();
+        static bool done = false;
+        if (after > 0 && !done &&
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - first).count() >= after) {
+            done = true;
+            g_capture = true;
+            LOGR("capture: XBE_CAPTURE_AFTER=%g, capturing this frame", after);
+        }
+    }
     if (cap_) {
         FinishCapture(front);
         // XBE_CAPTURE_FRAMES=N: one F3 captures N frames in a row, to compare frames that alternate
