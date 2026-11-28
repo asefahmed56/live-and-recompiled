@@ -41,7 +41,7 @@ struct Settings {
     bool mute_in_background = false;  // silent while the game window lacks the focus (Background)
     bool shader_warmup = true;       // make the shaders shaders.rec lists while the title boots
     // make a pipeline the title has not drawn with yet on a pool thread: no stop, but its draws are left out until made
-    bool async_pipelines = false;
+    bool async_pipelines = true;
     // run guest code on one thread at a time, as on the console's one CPU (read at launch, kernel::BatonEnter)
     bool single_core = false;
     std::string gpu;                  // the name of the graphics adapter to draw with, "" the best there is (read at launch)
