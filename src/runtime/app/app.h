@@ -42,6 +42,8 @@ struct Settings {
     bool shader_warmup = true;       // make the shaders shaders.rec lists while the title boots
     // make a pipeline the title has not drawn with yet on a pool thread: no stop, but its draws are left out until made
     bool async_pipelines = false;
+    // run guest code on one thread at a time, as on the console's one CPU (read at launch, kernel::BatonEnter)
+    bool single_core = false;
     std::string gpu;                  // the name of the graphics adapter to draw with, "" the best there is (read at launch)
     std::string renderer = "vulkan";  // which gpu::Backend draws, read at launch (gpu/backend.cpp)
     std::string aspect = "auto";     // "W:H" ("4:3", "16:9", "21:9", ...), or "auto": the output's own shape

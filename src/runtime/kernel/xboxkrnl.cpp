@@ -222,7 +222,11 @@ static std::recursive_mutex g_dispatch_level;
 
 static uint8_t SetIrql(uint8_t to) {
     uint8_t old = Irql();
-    if (old < 2 && to >= 2) g_dispatch_level.lock();
+    if (old < 2 && to >= 2) {
+        // without the baton: its holder may wait here while this level's owner waits for the baton (single_core)
+        Unbaton wait;
+        g_dispatch_level.lock();
+    }
     Irql() = to;
     if (old >= 2 && to < 2) g_dispatch_level.unlock();
     return old;
@@ -278,12 +282,14 @@ KERNEL_EXPORT(127, KeQueryPerformanceFrequency, 0) {
 }
 
 KERNEL_EXPORT(151, KeStallExecutionProcessor, 1) {
+    Unbaton wait;
     auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(a[0]);
     while (std::chrono::steady_clock::now() < until) std::this_thread::yield();
     return 0;
 }
 
 KERNEL_EXPORT(99, KeDelayExecutionThread, 3) {
+    Unbaton wait;
     int64_t interval = int64_t(R64(a[2]));
     bool alertable = a[1] & 0xFF;
     Thread* t = Current();
@@ -869,6 +875,7 @@ KERNEL_EXPORT(140, KeResumeThread, 1) {
 KERNEL_EXPORT(92, KeAlertResumeThread, 1) { return kimpl_KeResumeThread(ctx, a); }
 
 KERNEL_EXPORT(238, NtYieldExecution, 0) {
+    Unbaton wait;
     FlushPendingIo();
     SuspendPoint();
     std::this_thread::yield();

@@ -74,6 +74,7 @@ void Load() {
     s.mute_in_background = t["mute_in_background"].value_or(s.mute_in_background);
     s.shader_warmup = t["shader_warmup"].value_or(s.shader_warmup);
     s.async_pipelines = t["async_pipelines"].value_or(s.async_pipelines);
+    s.single_core = t["single_core"].value_or(s.single_core);
     s.gpu = t["gpu"].value_or(s.gpu);
     s.renderer = t["renderer"].value_or(s.renderer);
     s.aspect = t["aspect"].value_or(s.aspect);
@@ -121,6 +122,7 @@ toml::table Table() {
                   {"mute_in_background", s.mute_in_background},
                   {"shader_warmup", s.shader_warmup},
                   {"async_pipelines", s.async_pipelines},
+                  {"single_core", s.single_core},
                   {"gpu", s.gpu},
                   {"renderer", s.renderer},
                   {"aspect", s.aspect},

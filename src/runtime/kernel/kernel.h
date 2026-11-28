@@ -190,6 +190,39 @@ void StartThread(ThreadRef t);
 void Resume(Thread& t);
 uint32_t Suspend(Thread& t);  // previous count; another thread stops at its next kernel wait, delay or yield
 void SuspendPoint();           // blocks the current thread while it is suspended
+
+// single_core: one thread at a time runs guest code, as on the console's one CPU. A thread holds the baton while
+// it runs guest code, and must give it up while it waits in host code (Unbaton). Without the setting these do nothing.
+void BatonEnter();  // CallGuest: a thread takes the baton when it first enters guest code
+void BatonLeave();
+void BatonYield();  // each kernel call: gives the baton to a waiting thread once this one has had it for a while
+void BatonDrop();   // a thread that ends without returning (ExitThread) gives up the baton it holds
+// for a host wait a guest thread makes: gives up the baton for the wait, takes it again after
+class Unbaton {
+public:
+    Unbaton();
+    ~Unbaton();
+    Unbaton(const Unbaton&) = delete;
+    Unbaton& operator=(const Unbaton&) = delete;
+
+private:
+    int depth_;
+};
+// a recursive host lock that guest threads take: one that must wait for it gives up the baton for the wait, as its
+// holder may need the baton to get to its unlock (single_core)
+class GuestMutex {
+public:
+    void lock() {
+        if (m_.try_lock()) return;
+        Unbaton wait;
+        m_.lock();
+    }
+    bool try_lock() { return m_.try_lock(); }
+    void unlock() { m_.unlock(); }
+
+private:
+    std::recursive_mutex m_;
+};
 bool RunApcs(Thread& t);
 void QueueApc(Thread& t, uint32_t routine, uint32_t a1, uint32_t a2, uint32_t a3);
 std::vector<ThreadRef> Threads();

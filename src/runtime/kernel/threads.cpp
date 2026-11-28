@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <memory>
 
+#include "app/app.h"
+#include "core/ticket_lock.h"
 #include "kernel/kernel.h"
 
 #ifdef _WIN32
@@ -212,12 +214,93 @@ void ExitThread(uint32_t code) {
         MarkExited(*t, code);
         Unregister(t);
     }
+    BatonDrop();  // no destructor runs past the exit below
     t_current.reset();
 #ifdef _WIN32
     ::ExitThread(code);
 #else
     pthread_exit(nullptr);
 #endif
+}
+
+// single_core's baton. Taking it also orders memory as the console's one CPU did: a thread sees every write of the
+// thread that had the baton before it, so the title's plain stores need no x86 ordering on ARM.
+namespace {
+
+TicketLock g_baton;
+thread_local int t_baton = 0;          // how deep this thread is in guest code, 0 without the baton
+std::atomic<int64_t> g_baton_since{0};  // when the holder took it, steady clock ns
+std::atomic<uint32_t> g_baton_owner{0}; // the holder's guest thread id, 0 a host thread
+constexpr int64_t kQuantumNs = 2'000'000;
+
+int64_t NowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool SingleCore() {
+    static const bool on = [] {
+        if (!app::Get().single_core) return false;
+        LOGR("single core: guest code runs on one thread at a time");
+        // the watchdog: a holder keeping the baton for a second while others wait missed a wait (an Unbaton)
+        std::thread([] {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                static int64_t reported = 0;
+                const int64_t since = g_baton_since.load(std::memory_order_relaxed);
+                if (since && since != reported && NowNs() - since > 1'000'000'000 && g_baton.contended()) {
+                    reported = since;
+                    LOGW("single core: thread %X has held the baton for %.1f s while others wait",
+                         g_baton_owner.load(), (NowNs() - since) / 1e9);
+                }
+            }
+        }).detach();
+        return true;
+    }();
+    return on;
+}
+
+void TakeBaton(int depth) {
+    g_baton.lock();
+    t_baton = depth;
+    const Thread* t = Current();
+    g_baton_owner.store(t ? t->id : 0, std::memory_order_relaxed);
+    g_baton_since.store(NowNs(), std::memory_order_relaxed);
+}
+
+void GiveBaton() {
+    t_baton = 0;
+    g_baton_since.store(0, std::memory_order_relaxed);
+    g_baton.unlock();
+}
+
+}  // namespace
+
+void BatonEnter() {
+    if (!SingleCore()) return;
+    if (t_baton) t_baton++;
+    else TakeBaton(1);
+}
+
+void BatonLeave() {
+    if (!SingleCore() || !t_baton) return;
+    if (--t_baton == 0) GiveBaton();
+}
+
+void BatonYield() {
+    if (!t_baton || !g_baton.contended() || NowNs() - g_baton_since.load(std::memory_order_relaxed) < kQuantumNs) return;
+    Unbaton yield;  // the ticket lock puts this thread behind the ones waiting
+}
+
+void BatonDrop() {
+    if (t_baton) GiveBaton();
+}
+
+Unbaton::Unbaton() : depth_(t_baton) {
+    if (depth_) GiveBaton();
+}
+
+Unbaton::~Unbaton() {
+    if (depth_) TakeBaton(depth_);
 }
 
 void Resume(Thread& t) {
@@ -235,6 +318,7 @@ uint32_t Suspend(Thread& t) {
 void SuspendPoint() {
     Thread* t = Current();
     if (!t || t->suspend.load() <= 0) return;
+    Unbaton wait;  // before the lock: given back after the lock is let go
     std::unique_lock<std::mutex> lock(t->apc_lock);
     t->resume_cv.wait(lock, [&] { return t->suspend.load() <= 0; });
 }

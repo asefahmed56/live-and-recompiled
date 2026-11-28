@@ -229,7 +229,9 @@ uint32_t CallGuest(X86Context& ctx, uint32_t fn, const uint32_t* args, size_t co
     ctx.esp -= 4;
     W32(ctx.esp, 0xFFFFFFF0u);  // never used as a target, calls return through the host stack
     if (g_trail_on) Note(ctx, 'H', fn, 0);
+    kernel::BatonEnter();
     x86_icall(ctx, g_base, fn);
+    kernel::BatonLeave();
     uint32_t result = ctx.eax;
     ctx.eax = saved.eax;
     ctx.ecx = saved.ecx;

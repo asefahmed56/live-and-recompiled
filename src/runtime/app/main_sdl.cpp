@@ -503,6 +503,7 @@ void UiNewFrame() {
 }
 
 void Pace(uint32_t vblanks) {
+    kernel::Unbaton wait;
     using clock = std::chrono::steady_clock;
     static clock::time_point next = clock::now();
     uint32_t cap = Get().fps_cap;

@@ -538,6 +538,7 @@ private:
         if (id >= cur_->id) id = Submit();
         auto t = PerfClock::now();
         {
+            kernel::Unbaton wait;
             std::unique_lock lock(m_);
             done_cv_.wait(lock, [&] { return done_.load() >= id; });
         }

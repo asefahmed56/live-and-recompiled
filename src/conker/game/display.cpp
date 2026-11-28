@@ -133,6 +133,7 @@ X86_FUNC(sub_002A7B60) {
         auto now = clock::now();
         next += period;
         if (next < now - period) next = now;
+        kernel::Unbaton wait;
         while (clock::now() + std::chrono::milliseconds(2) < next) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         while (clock::now() < next) std::this_thread::yield();
     } else if (owned) {

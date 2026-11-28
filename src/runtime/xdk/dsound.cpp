@@ -184,7 +184,7 @@ struct Done {
     uint32_t voice, callback, context, packet_context, status;
 };
 
-std::recursive_mutex g_lock;
+kernel::GuestMutex g_lock;
 std::map<uint32_t, Voice> g_voices;
 float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
 // Completed packets' callbacks, run as the XDK runs them: in DirectSoundDoWork on the title's thread, so they never
@@ -545,7 +545,7 @@ void Render(float* out, uint32_t frames, uint32_t ch) {
     if (Held()) return;  // a host menu is up: nothing plays on, nothing is used up
     bus.assign(size_t(kBins) * frames, 0.0f);
     ab.resize(frames * kChannels);
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     g_mixed = NowMs();
     // a submix plays once every voice routed to it has mixed in, so the deepest go first and the mixins last
     order.clear();
@@ -757,7 +757,7 @@ void Start() {
         for (;;) {
             std::vector<Done> done;
             {
-                std::unique_lock<std::recursive_mutex> lock(g_lock);
+                std::unique_lock<kernel::GuestMutex> lock(g_lock);
                 g_done_cv.wait_for(lock, std::chrono::milliseconds(50));
                 if (NowMs() - g_pumped < kPumpMs) continue;
                 FinishFlushes();
@@ -840,7 +840,7 @@ Voice* Find(uint32_t obj) {
 }
 
 uint32_t NewBuffer(uint32_t desc, uint32_t out) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     Start();
     uint32_t obj = mem::AllocSystem(0x40);
     std::memset(HostPtr(obj), 0, 0x40);
@@ -870,7 +870,7 @@ uint32_t NewBuffer(uint32_t desc, uint32_t out) {
 uint32_t NewStream(uint32_t desc, uint32_t out) {
     XDK_REQUIRE("dsound", XDK_KEY(CDirectSoundStream_Vtable), XDK_KEY(CDirectSoundStream_Vtable2),
                 XDK_DATA(DSound_StreamVtable), XDK_DATA(DSound_StreamVtable2));
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     Start();
     uint32_t obj = mem::AllocSystem(0x80);
     std::memset(HostPtr(obj), 0, 0x80);
@@ -904,7 +904,7 @@ float F32(uint32_t v) {
 
 void dsound::SetVoice3d(uint32_t obj, uint32_t changed, int32_t dist_mb, int32_t cone_mb, int32_t direct_mb,
                         float azimuth, int32_t pair_b1, int32_t pair_b2) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     Voice* v = Find(obj);
     if (!v) return;
     v->calc3d = true;
@@ -934,7 +934,7 @@ void dsound::SetVoice3d(uint32_t obj, uint32_t changed, int32_t dist_mb, int32_t
 }
 
 void dsound::LogState() {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     int64_t now = NowMs();
     auto ago = [&](int64_t t) { return t ? double(now - t) / 1000 : -1.0; };
     size_t streams = 0, playing = 0;
@@ -1018,7 +1018,7 @@ static void AuditExports() {
 }
 
 HLE_STDCALL(DirectSoundCreate, 3) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     Start();
     if (!g_ds) {
         AuditExports();
@@ -1046,7 +1046,7 @@ HLE_STDCALL(IDirectSound_GetSpeakerConfig, 2) {
 }
 // (this, effect, byte offset, data, bytes, apply): into the effect's state, as the GP reads it
 HLE_STDCALL(IDirectSound_SetEffectData, 6) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     DSTRACE("dsound: SetEffectData effect %u offset %X data %08X size %X flags %X", a[1], a[2], a[3], a[4], a[5]);
     std::vector<uint32_t> words(a[4] / 4);
     for (uint32_t i = 0; i < words.size(); i++) words[i] = R32(a[3] + i * 4);
@@ -1056,7 +1056,7 @@ HLE_STDCALL(IDirectSound_SetEffectData, 6) {
 HLE_STDCALL(IDirectSound_EnableHeadphones, 2) { return 0; }
 // (this, bin, headroom bits)
 HLE_STDCALL(IDirectSound_SetMixBinHeadroom, 3) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     DSTRACE("dsound: SetMixBinHeadroom bin %u headroom %u", a[1], a[2]);
     if (a[1] < kBins) g_bin_headroom[a[1]] = uint8_t(a[2] & 7);
     return 0;
@@ -1069,7 +1069,7 @@ HLE_STDCALL(IDirectSound_SetVelocity, 5) { return 0; }
 // (this, DSI3DL2LISTENER, apply): the reverb's room
 HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) {
     if (!a[1]) return 0;
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     auto i = [&](uint32_t o) { return int32_t(R32(a[1] + o)); };
     auto f = [&](uint32_t o) { return F32(R32(a[1] + o)); };
     dsfx::SetI3dl2({i(0), i(4), f(8), f(12), f(16), i(20), f(24), i(28), f(32), f(36), f(40), f(44)});
@@ -1078,12 +1078,12 @@ HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) {
     return 0;
 }
 HLE_STDCALL(IDirectSound_SetPosition, 5) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     for (int i = 0; i < 3; i++) g_listener[i] = F32(a[1 + i]);
     return 0;
 }
 HLE_STDCALL(IDirectSound_SetOrientation, 8) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     for (int i = 0; i < 3; i++) {
         g_front[i] = F32(a[1 + i]);
         g_top[i] = F32(a[4 + i]);
@@ -1094,7 +1094,7 @@ HLE_STDCALL(DirectSoundDoWork, 0) {
     g_pumped = NowMs();
     std::vector<Done> done;
     {
-        std::lock_guard<std::recursive_mutex> lock(g_lock);
+        std::lock_guard<kernel::GuestMutex> lock(g_lock);
         FinishFlushes();
         done.assign(g_done.begin(), g_done.end());
         g_done.clear();
@@ -1104,7 +1104,7 @@ HLE_STDCALL(DirectSoundDoWork, 0) {
 }
 // starts together every voice played or unpaused with the synch playback flag
 HLE_STDCALL(IDirectSound_SynchPlayback, 1) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     for (auto& [obj, v] : g_voices) v.sync = false;
     return 0;
 }
@@ -1117,7 +1117,7 @@ static uint32_t EffectsDesc(const std::vector<uint8_t>& img, const char* name) {
     size_t t = XDK_EffectsImage_Desc + size_t(u32(XDK_EffectsImage_Skip0) + u32(XDK_EffectsImage_Skip1)) * 4;
     uint32_t count = std::min<uint32_t>(u32(t), 64);
     LOGI("dsound: effects image %s, %u effects", name, count);
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     dsfx::Load(img, static_cast<uint32_t*>(HostPtr(kGpXmem)));
     uint32_t desc = mem::AllocSystem(8 + std::max(count, 1u) * 32);
     W32(desc, count);
@@ -1166,7 +1166,7 @@ HLE_STDCALL(IDirectSound_DownloadEffectsImage, 5) {
 // (this, effect, byte offset, data, bytes): the effect's state
 HLE_STDCALL(IDirectSound_GetEffectData, 5) {
     if (!a[3]) return 0;
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     std::vector<uint32_t> words(a[4] / 4);
     dsfx::GetData(a[1], a[2], words.data(), uint32_t(words.size()));
     for (uint32_t i = 0; i < words.size(); i++) W32(a[3] + i * 4, words[i]);
@@ -1199,7 +1199,7 @@ static void Trace(const char* kind, const char* name, int nargs, const A& a) {
 #define BUFFER(name, nargs)                                 \
     static uint32_t buf_##name(Voice& v, const Args& a);    \
     HLE_STDCALL(IDirectSoundBuffer_##name, nargs) {         \
-        std::lock_guard<std::recursive_mutex> lock(g_lock); \
+        std::lock_guard<kernel::GuestMutex> lock(g_lock); \
         Voice* v = Find(a[0]);                              \
         Trace("buf", #name, nargs, a);                      \
         return v ? buf_##name(*v, a) : 0x80004005u;         \
@@ -1363,7 +1363,7 @@ HLE_STDCALL(IDirectSound_CreateSoundStream, 4) { return NewStream(a[1], a[2]); }
         uint32_t r;                                             \
         std::vector<Done> flushed;                              \
         {                                                       \
-            std::lock_guard<std::recursive_mutex> lock(g_lock); \
+            std::lock_guard<kernel::GuestMutex> lock(g_lock); \
             Voice* v = Find(a[0]);                              \
             Trace("str", #name, nargs, a);                      \
             r = v ? str_##name(*v, a) : 0x80004005u;            \
@@ -1518,7 +1518,7 @@ STREAM(SetI3DL2Source, 3) { return 0; }
 // (this, pOutputBuffer): the stream's mixin buffer, as the buffer's. The library body reads a console voice
 // sub-object the host's stream object does not hold (it faulted at stream + 0x14 -> +0xb0).
 HLE_STDCALL(IDirectSoundStream_SetOutputBuffer, 2) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     Trace("str", "SetOutputBuffer", 2, a);
     if (Voice* v = Find(a[0])) SetOut(*v, a[1]);
     return 0;

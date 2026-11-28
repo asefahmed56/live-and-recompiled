@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "kernel/kernel.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -30,7 +31,7 @@ static bool BigPages() {
     return big;
 }
 #endif
-static std::recursive_mutex g_lock;
+static kernel::GuestMutex g_lock;
 
 uint8_t* Base() { return g_base; }
 
@@ -116,7 +117,7 @@ bool Commit(uint32_t va, uint32_t size) {
     if (!size || InPhysical(va)) return true;
     uint32_t first = va & ~(kPage - 1);
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
 #ifdef _WIN32
     if (!VirtualAlloc(g_base + first, size_t(end - first), MEM_COMMIT, PAGE_READWRITE)) {
         LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
@@ -136,7 +137,7 @@ void Decommit(uint32_t va, uint32_t size) {
     if (InPhysical(va)) return;
     uint32_t first = va & ~(kPage - 1);
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
 #ifdef _WIN32
     VirtualFree(g_base + first, size_t(end - first), MEM_DECOMMIT);
 #else
@@ -274,7 +275,7 @@ static void EnsureRanges() {
 }
 
 void ReserveImage(uint32_t base, uint32_t size) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     EnsureRanges();
     uint32_t b = base & ~0xFFFFu;
     uint32_t e = (base + size + 0xFFFF) & ~0xFFFFu;
@@ -294,7 +295,7 @@ static Reservation* FindReservation(uint32_t addr, uint32_t* start) {
 }
 
 uint32_t AllocateVirtual(uint32_t& base, uint32_t& size, uint32_t type, uint32_t protect) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     EnsureRanges();
     if (!size) return 0xC000000D;  // STATUS_INVALID_PARAMETER
     bool reserve = type & kMemReserve;
@@ -333,7 +334,7 @@ uint32_t AllocateVirtual(uint32_t& base, uint32_t& size, uint32_t type, uint32_t
 }
 
 uint32_t FreeVirtual(uint32_t& base, uint32_t& size, uint32_t type) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     uint32_t start;
     Reservation* r = FindReservation(base, &start);
     if (!r) return 0xC000009F;  // STATUS_MEMORY_NOT_ALLOCATED
@@ -356,7 +357,7 @@ uint32_t FreeVirtual(uint32_t& base, uint32_t& size, uint32_t type) {
 }
 
 bool QueryVirtual(uint32_t addr, RegionInfo& out) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     uint32_t start;
     Reservation* r = FindReservation(addr, &start);
     std::memset(&out, 0, sizeof(out));
@@ -384,7 +385,7 @@ bool QueryVirtual(uint32_t addr, RegionInfo& out) {
 }
 
 uint32_t AllocContiguous(uint32_t size, uint32_t lowest, uint32_t highest, uint32_t align) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     EnsureRanges();
     size = (size + kPage - 1) & ~(kPage - 1);
     if (!size) size = kPage;
@@ -404,13 +405,13 @@ uint32_t AllocContiguous(uint32_t size, uint32_t lowest, uint32_t highest, uint3
 }
 
 void FreeContiguous(uint32_t va) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     uint32_t size;
     if (g_contig.Free(va, &size)) Decommit(va, size);
 }
 
 uint32_t AllocSystem(uint32_t size, uint32_t align) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     EnsureRanges();
     size = (size + 15) & ~15u;
     if (!size) size = 16;
@@ -422,12 +423,12 @@ uint32_t AllocSystem(uint32_t size, uint32_t align) {
 }
 
 void FreeSystem(uint32_t va) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     g_system.Free(va);
 }
 
 uint32_t AllocStack(uint32_t size) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     EnsureRanges();
     size = (size + 0xFFFF) & ~0xFFFFu;
     // one uncommitted guard page below the stack
@@ -439,7 +440,7 @@ uint32_t AllocStack(uint32_t size) {
 }
 
 void FreeStack(uint32_t top) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     auto it = g_stack_tops.find(top);
     if (it == g_stack_tops.end()) return;
     uint32_t size;
@@ -448,7 +449,7 @@ void FreeStack(uint32_t top) {
 }
 
 uint32_t AllocationSize(uint32_t va) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     if (uint32_t s = g_contig.SizeOf(va)) return s;
     if (uint32_t s = g_system.SizeOf(va)) return s;
     uint32_t start;
@@ -467,7 +468,7 @@ uint32_t VirtualFromPhysical(uint32_t pa) {
 }
 
 Stats Query() {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::lock_guard<kernel::GuestMutex> lock(g_lock);
     Stats s{};
     s.total_pages = kPhysicalSize / kPage;
     uint64_t vc = 0;
