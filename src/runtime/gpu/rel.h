@@ -2,12 +2,10 @@
 // tests/interp_rel_test.cpp can use them.
 #pragma once
 
+#include <bit>
 #include <cfloat>
 #include <cmath>
-
-#ifdef __SSE2__
-#include <emmintrin.h>
-#endif
+#include <cstdint>
 
 namespace gpu::interp {
 
@@ -15,29 +13,23 @@ inline float Rel(float u, float v) {
     if (u == v || !std::isfinite(u) || !std::isfinite(v)) return 0;
     return std::fabs(u - v) / (1.0f + std::fabs(u) + std::fabs(v));
 }
+// These types keep four values in one register. The compiler uses SSE on x86 and NEON on ARM.
+typedef float Float4 __attribute__((vector_size(16)));
+typedef int32_t Mask4 __attribute__((vector_size(16)));
+
 // Rel of four values at once, each as Rel has it, times w; added into d in turn, as four calls would. Distance was
-// most of the matching's time
+// most of the matching's time. Equal values need no special test: their difference is +0, so they add +0.
 inline void AddRel4(const float* u, const float* v, float w, float& d) {
-#ifndef __SSE2__
-    // without SSE (ARM): each lane as the vector code has it, a NaN or infinity counting 0
-    for (int k = 0; k < 4; k++) {
-        const float au = std::fabs(u[k]), av = std::fabs(v[k]);
-        const bool counted = u[k] != v[k] && au <= FLT_MAX && av <= FLT_MAX;
-        d += counted ? std::fabs(u[k] - v[k]) / (1.0f + au + av) * w : 0.0f;
-    }
-#else
-    const __m128 sign = _mm_set1_ps(-0.0f), one = _mm_set1_ps(1.0f), big = _mm_set1_ps(FLT_MAX);
-    __m128 a = _mm_loadu_ps(u), b = _mm_loadu_ps(v);
-    __m128 au = _mm_andnot_ps(sign, a), av = _mm_andnot_ps(sign, b);
-    __m128 q = _mm_div_ps(_mm_andnot_ps(sign, _mm_sub_ps(a, b)), _mm_add_ps(_mm_add_ps(one, au), av));
-    __m128 counted = _mm_and_ps(_mm_cmpneq_ps(a, b), _mm_and_ps(_mm_cmple_ps(au, big), _mm_cmple_ps(av, big)));
-    alignas(16) float r[4];
-    _mm_store_ps(r, _mm_mul_ps(_mm_and_ps(counted, q), _mm_set1_ps(w)));
+    const Float4 a = {u[0], u[1], u[2], u[3]}, b = {v[0], v[1], v[2], v[3]};
+    const auto fabs4 = [](Float4 x) { return std::bit_cast<Float4>(std::bit_cast<Mask4>(x) & 0x7FFFFFFF); };
+    const Float4 au = fabs4(a), av = fabs4(b);
+    const Float4 q = fabs4(a - b) / (1.0f + au + av);
+    const Mask4 finite = (au <= FLT_MAX) & (av <= FLT_MAX);  // false for a NaN or an infinity
+    const Float4 r = std::bit_cast<Float4>(std::bit_cast<Mask4>(q) & finite) * w;
     d += r[0];
     d += r[1];
     d += r[2];
     d += r[3];
-#endif
 }
 
 }  // namespace gpu::interp
