@@ -37,6 +37,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -1010,6 +1011,7 @@ private:
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
     VkPipeline EnsurePipeline(const PsoKey& k, const DrawShaders& sh);
     VkPipeline FindPipeline(const PsoKey& k, const DrawShaders& sh);
+    void BuildLater(uint64_t h, const PsoKey& k, Spirv vs, Spirv ps);
     // any thread: a draw's pipeline, a point list's expanded by gs, patches tessellated by hs and ds
     VkPipeline CreateDrawPipeline(const PsoKey& k, const Spirv& vs, const Spirv& ps, const Spirv* gs,
                                   const Spirv* hs = nullptr, const Spirv* dms = nullptr) const;
@@ -1292,7 +1294,12 @@ private:
         std::unordered_map<uint64_t, VkPipeline> psos;
         std::atomic<bool> stop{false};
         std::thread thread;
+        // async_pipelines: the pipelines BuildLater asked for, made by builders as they come
+        std::deque<std::function<void()>> jobs;
+        std::condition_variable wake;
+        std::vector<std::thread> builders;
     } warm_;
+    std::unordered_set<uint64_t> pending_;  // the keys BuildLater is making, on the render thread only
     std::unordered_map<uint64_t, VkSampler> samplers_;
     VkSampler blit_[4] = {};  // linear at s0, point at s1 to s3, all clamped
     std::unordered_map<uint64_t, Target> targets_;
@@ -1482,8 +1489,13 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
 }
 
 VulkanBackend::~VulkanBackend() {
-    warm_.stop = true;
+    {
+        std::lock_guard<std::mutex> lock(warm_.lock);  // under the lock, so no builder misses the wake
+        warm_.stop = true;
+    }
+    warm_.wake.notify_all();
     if (warm_.thread.joinable()) warm_.thread.join();
+    for (auto& t : warm_.builders) t.join();
     if (dev_) vkDeviceWaitIdle(dev_);
     if (ui_) ImGui_ImplVulkan_Shutdown();
     if (cap_) fclose(cap_);
@@ -3005,7 +3017,7 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, const DrawShaders& sh)
     if (last_pso_ok_ && std::memcmp(&k, &last_pso_key_, sizeof(k)) == 0) return last_pso_;
     last_pso_ = FindPipeline(k, sh);
     last_pso_key_ = k;
-    last_pso_ok_ = true;
+    last_pso_ok_ = last_pso_ || !app::Get().async_pipelines;  // one being made is looked up again
     return last_pso_;
 }
 
@@ -3013,18 +3025,27 @@ VkPipeline VulkanBackend::FindPipeline(const PsoKey& k, const DrawShaders& sh) {
     uint64_t h = Hash(&k, sizeof(k));
     auto it = psos_.find(h);
     if (it != psos_.end()) return it->second;
-    PipelineEntry e = MakePipelineEntry(k, sh);
-    record_.Add(shader_record::kPipeline, &e, sizeof(e));
+    const bool building = pending_.contains(h);
+    if (!building) {
+        PipelineEntry e = MakePipelineEntry(k, sh);
+        record_.Add(shader_record::kPipeline, &e, sizeof(e));
+    }
     VkPipeline pso = VK_NULL_HANDLE;
+    bool made = false;
     {
         std::lock_guard<std::mutex> lock(warm_.lock);
         auto w = warm_.psos.find(h);
         if (w != warm_.psos.end()) {
             pso = w->second;
+            made = true;
             warm_.psos.erase(w);
         }
     }
-    if (!pso) {
+    if (building) {
+        if (!made) return VK_NULL_HANDLE;  // its draws are left out until a builder has made it
+        pending_.erase(h);
+    }
+    if (!made) {
         uint64_t gh;
         const bool gs_points = k.topo == uint32_t(Topology::Points) && !g_point_quads;
         const Spirv* gs = gs_points ? Compile(PointHlsl(), "main", "gs_5_0", gh) : nullptr;
@@ -3040,6 +3061,11 @@ VkPipeline VulkanBackend::FindPipeline(const PsoKey& k, const DrawShaders& sh) {
             hs = Compile(tess, "hs", "hs_5_0", gh);
             ds = Compile(tess, "ds", "ds_5_0", gh);
         }
+        if (app::Get().async_pipelines && !gs && !hs) {  // the rare point and patch pipelines are made here
+            pending_.insert(h);
+            BuildLater(h, k, *sh.vs_code, *sh.ps_code);
+            return VK_NULL_HANDLE;
+        }
         g_perf.psos++;
         auto t = std::chrono::steady_clock::now();
         pso = CreateDrawPipeline(k, *sh.vs_code, *sh.ps_code, gs, hs, ds);
@@ -3048,6 +3074,37 @@ VkPipeline VulkanBackend::FindPipeline(const PsoKey& k, const DrawShaders& sh) {
     }
     psos_[h] = pso;
     return pso;
+}
+
+// async_pipelines: the pipeline made on a builder thread, which FindPipeline takes from warm_.psos. Vulkan lets
+// threads create pipelines at once: only the pipeline cache, which these calls don't use, needs a lock.
+void VulkanBackend::BuildLater(uint64_t h, const PsoKey& k, Spirv vs, Spirv ps) {
+    std::lock_guard<std::mutex> lock(warm_.lock);
+    warm_.jobs.push_back([this, h, k, vs = std::move(vs), ps = std::move(ps)] {
+        auto t = std::chrono::steady_clock::now();
+        VkPipeline pso = CreateDrawPipeline(k, vs, ps, nullptr);
+        if (!pso) LOGE("vulkan: pipeline creation failed");
+        if (double ms = SinceMs(t); ms > 20) LOGR("vulkan: pipeline creation took %.0f ms, in the background", ms);
+        std::lock_guard<std::mutex> done(warm_.lock);
+        warm_.psos.emplace(h, pso);
+    });
+    if (warm_.builders.empty()) {
+        const unsigned n = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u);
+        for (unsigned i = 0; i < n; i++)
+            warm_.builders.emplace_back([this] {
+                LowerThreadPriority();
+                for (;;) {
+                    std::unique_lock<std::mutex> wait(warm_.lock);
+                    warm_.wake.wait(wait, [this] { return warm_.stop || !warm_.jobs.empty(); });
+                    if (warm_.stop) return;
+                    std::function<void()> job = std::move(warm_.jobs.front());
+                    warm_.jobs.pop_front();
+                    wait.unlock();
+                    job();
+                }
+            });
+    }
+    warm_.wake.notify_one();
 }
 
 void VulkanBackend::StartWarmUp() {

@@ -40,6 +40,8 @@ struct Settings {
     bool menu_sounds = true;          // the settings menu's sounds (audio::Play)
     bool mute_in_background = false;  // silent while the game window lacks the focus (Background)
     bool shader_warmup = true;       // make the shaders shaders.rec lists while the title boots
+    // make a pipeline the title has not drawn with yet on a pool thread: no stop, but its draws are left out until made
+    bool async_pipelines = false;
     std::string gpu;                  // the name of the graphics adapter to draw with, "" the best there is (read at launch)
     std::string renderer = "vulkan";  // which gpu::Backend draws, read at launch (gpu/backend.cpp)
     std::string aspect = "auto";     // "W:H" ("4:3", "16:9", "21:9", ...), or "auto": the output's own shape
